@@ -1,8 +1,11 @@
 import csv
 import json
+import math
+import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from src.data.splits import (
@@ -33,6 +36,12 @@ try:
     PIL_AVAILABLE = True
 except ImportError:
     PIL_AVAILABLE = False
+
+try:
+    import matplotlib
+    MATPLOTLIB_AVAILABLE = True
+except ImportError:
+    MATPLOTLIB_AVAILABLE = False
 
 
 class Phase1SplitTests(unittest.TestCase):
@@ -251,7 +260,8 @@ class Phase1SplitTests(unittest.TestCase):
     def test_17_modified_split_membership_detected(self):
         self.generate()
         split_path = self.splits / "train.csv"
-        rows = list(csv.DictReader(split_path.open("r", newline="", encoding="utf-8")))
+        with split_path.open("r", newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
         rows.pop()
         with split_path.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
@@ -263,7 +273,8 @@ class Phase1SplitTests(unittest.TestCase):
     @unittest.skipUnless(PANDAS_AVAILABLE and SKLEARN_AVAILABLE, "pandas and scikit-learn are required")
     def test_18_missing_source_metadata_rows_detected(self):
         self.generate()
-        rows = list(csv.DictReader(self.metadata.open("r", newline="", encoding="utf-8")))
+        with self.metadata.open("r", newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
         rows.pop()
         with self.metadata.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
@@ -276,7 +287,8 @@ class Phase1SplitTests(unittest.TestCase):
     def test_19_tampered_image_to_lesion_mapping_detected(self):
         self.generate()
         split_path = self.splits / "train.csv"
-        rows = list(csv.DictReader(split_path.open("r", newline="", encoding="utf-8")))
+        with split_path.open("r", newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
         rows[0]["lesion_id"] = "tampered-lesion"
         with split_path.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
@@ -344,18 +356,28 @@ class Phase1CacheAndEDATests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_24_cache_completeness_verification_works(self):
-        from scripts.prepare_data import verify_cache
+        from scripts.prepare_data import cache_images, verify_cache
 
         root = Path(self.temp.name)
         metadata = root / "metadata.csv"
+        source = root / "source"
         cache = root / "images_256"
+        source.mkdir()
         cache.mkdir()
         with metadata.open("w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
             writer.writeheader()
             writer.writerow({"image_id": "i1", "lesion_id": "l1", "dx": "nv"})
-        Image.new("RGB", (256, 256), "white").save(cache / "i1.jpg")
-        config = {"data": {"metadata_csv": str(metadata), "cache_dir": str(cache), "cache_size": 256}}
+        Image.new("RGB", (300, 300), "white").save(source / "i1.jpg")
+        config = {
+            "data": {
+                "metadata_csv": str(metadata),
+                "image_dirs": [str(source)],
+                "cache_dir": str(cache),
+                "cache_size": 256,
+            }
+        }
+        cache_images(config)
         result = verify_cache(config, require_complete=True)
         self.assertTrue(result["complete"])
 
@@ -390,12 +412,503 @@ class Phase1CacheAndEDATests(unittest.TestCase):
         result = verify_cache(config, require_complete=False)
         self.assertFalse(result["complete"])
 
+    def test_truncated_jpeg_is_corrupted(self):
+        from scripts.prepare_data import validate_cached_jpeg
+
+        root = Path(self.temp.name)
+        valid = root / "valid.jpg"
+        truncated = root / "truncated.jpg"
+        Image.new("RGB", (256, 256), "red").save(valid)
+        data = valid.read_bytes()
+        truncated.write_bytes(data[:-200])
+        valid_result = validate_cached_jpeg(valid, (256, 256))
+        truncated_result = validate_cached_jpeg(truncated, (256, 256))
+        self.assertTrue(valid_result[0])
+        self.assertFalse(truncated_result[0])
+
+    def test_random_bytes_and_wrong_dimensions_are_rejected(self):
+        from scripts.prepare_data import validate_cached_jpeg
+
+        root = Path(self.temp.name)
+        random_file = root / "random.jpg"
+        wrong = root / "wrong.jpg"
+        random_file.write_bytes(os.urandom(128))
+        Image.new("RGB", (128, 128), "blue").save(wrong)
+        self.assertFalse(validate_cached_jpeg(random_file, (256, 256))[0])
+        self.assertFalse(validate_cached_jpeg(wrong, (256, 256))[0])
+
+    def test_corrupted_cache_is_repaired_from_valid_source(self):
+        from scripts.prepare_data import cache_images, verify_cache
+
+        root = Path(self.temp.name)
+        source = root / "source"
+        cache = root / "images_256"
+        source.mkdir()
+        metadata = root / "metadata.csv"
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerow({"image_id": "i1", "lesion_id": "l1", "dx": "nv"})
+        Image.new("RGB", (300, 300), "red").save(source / "i1.jpg")
+        config = {
+            "data": {
+                "metadata_csv": str(metadata),
+                "image_dirs": [str(source)],
+                "cache_dir": str(cache),
+                "cache_size": 256,
+            }
+        }
+        cache_images(config)
+        cached = cache / "i1.jpg"
+        cached.write_bytes(cached.read_bytes()[:-200])
+        cache_images(config)
+        result = verify_cache(config, require_complete=True)
+        self.assertTrue(result["complete"])
+
+    def test_changed_source_invalidates_cached_image(self):
+        from scripts.prepare_data import cache_images
+
+        root = Path(self.temp.name)
+        source = root / "source"
+        cache = root / "images_256"
+        source.mkdir()
+        metadata = root / "metadata.csv"
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerow({"image_id": "i1", "lesion_id": "l1", "dx": "nv"})
+        Image.new("RGB", (300, 300), "red").save(source / "i1.jpg")
+        config = {
+            "data": {
+                "metadata_csv": str(metadata),
+                "image_dirs": [str(source)],
+                "cache_dir": str(cache),
+                "cache_size": 256,
+            }
+        }
+        cache_images(config)
+        cached = cache / "i1.jpg"
+        with Image.open(cached) as cached_red:
+            red_pixels = list(cached_red.convert("RGB").getdata())[:1]
+        Image.new("RGB", (300, 300), "blue").save(source / "i1.jpg")
+        cache_images(config)
+        with Image.open(cached) as repaired:
+            blue_pixels = list(repaired.convert("RGB").getdata())[:1]
+        self.assertEqual(red_pixels[0][0], 255)
+        self.assertEqual(blue_pixels[0][2], 255)
+
+    def test_missing_or_incompatible_cache_manifest_is_incomplete(self):
+        from scripts.prepare_data import verify_cache
+
+        root = Path(self.temp.name)
+        metadata = root / "metadata.csv"
+        cache = root / "images_256"
+        cache.mkdir()
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerow({"image_id": "i1", "lesion_id": "l1", "dx": "nv"})
+        Image.new("RGB", (256, 256), "white").save(cache / "i1.jpg")
+        config = {
+            "data": {
+                "metadata_csv": str(metadata),
+                "cache_dir": str(cache),
+                "cache_size": 256,
+            }
+        }
+        result = verify_cache(config, require_complete=False)
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["incompatible_manifest"])
+
+    def test_changed_cache_resolution_invalidates_manifest(self):
+        from scripts.prepare_data import cache_images, verify_cache
+
+        root = Path(self.temp.name)
+        source = root / "source"
+        cache = root / "images_256"
+        source.mkdir()
+        metadata = root / "metadata.csv"
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerow({"image_id": "i1", "lesion_id": "l1", "dx": "nv"})
+        Image.new("RGB", (300, 300), "white").save(source / "i1.jpg")
+        config = {"data": {"metadata_csv": str(metadata), "image_dirs": [str(source)], "cache_dir": str(cache), "cache_size": 256}}
+        cache_images(config)
+        config["data"]["cache_size"] = 128
+        cache_images(config)
+        with Image.open(cache / "i1.jpg") as resized:
+            self.assertEqual(resized.size, (128, 128))
+        self.assertTrue(verify_cache(config, require_complete=False)["complete"])
+
+    def test_changed_preprocessing_policy_invalidates_manifest(self):
+        from scripts.prepare_data import cache_images
+
+        root = Path(self.temp.name)
+        source = root / "source"
+        cache = root / "images_256"
+        source.mkdir()
+        metadata = root / "metadata.csv"
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerow({"image_id": "i1", "lesion_id": "l1", "dx": "nv"})
+        Image.new("RGB", (300, 300), "white").save(source / "i1.jpg")
+        config = {"data": {"metadata_csv": str(metadata), "image_dirs": [str(source)], "cache_dir": str(cache), "cache_size": 256}}
+        cache_images(config)
+        manifest_path = cache / "cache_manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["policy"]["preprocessing"] = "convert_rgb_v2"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        cache_images(config)
+        rewritten = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(rewritten["policy"]["preprocessing"], "convert_rgb_v1")
+
+    def test_unchanged_valid_cache_is_reused(self):
+        from scripts.prepare_data import cache_images
+
+        root = Path(self.temp.name)
+        source = root / "source"
+        cache = root / "images_256"
+        source.mkdir()
+        metadata = root / "metadata.csv"
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerow({"image_id": "i1", "lesion_id": "l1", "dx": "nv"})
+        Image.new("RGB", (300, 300), "green").save(source / "i1.jpg")
+        config = {"data": {"metadata_csv": str(metadata), "image_dirs": [str(source)], "cache_dir": str(cache), "cache_size": 256}}
+        cache_images(config)
+        cached = cache / "i1.jpg"
+        original_bytes = cached.read_bytes()
+        cache_images(config)
+        self.assertEqual(cached.read_bytes(), original_bytes)
+
 class Phase1SourceEDATest(unittest.TestCase):
     def test_26_training_eda_does_not_load_test_data(self):
         source = Path(__file__).resolve().parents[1] / "scripts" / "run_eda.py"
         text = source.read_text(encoding="utf-8")
         self.assertIn("train.csv", text)
         self.assertNotIn("pd.read_csv(metadata_path)", text)
+
+
+@unittest.skipUnless(PANDAS_AVAILABLE and MATPLOTLIB_AVAILABLE, "pandas and matplotlib are required")
+class Phase11EDABehaviorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_missing_metadata_raises_clear_error(self):
+        from scripts.run_eda import main
+
+        with mock.patch(
+            "sys.argv",
+            ["run_eda.py", "--root", str(self.root), "--output-dir", str(self.root / "reports")],
+        ):
+            with self.assertRaises(FileNotFoundError):
+                main()
+
+    def test_missing_training_split_raises_clear_error(self):
+        from scripts.run_eda import main
+
+        metadata = self.root / "HAM10000_metadata.csv"
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerow({"image_id": "i1", "lesion_id": "l1", "dx": "nv"})
+        with mock.patch(
+            "sys.argv",
+            ["run_eda.py", "--root", str(self.root), "--output-dir", str(self.root / "reports")],
+        ):
+            with self.assertRaises(FileNotFoundError):
+                main()
+
+    def test_eda_reads_only_training_rows_in_statistics(self):
+        import pandas as pd
+
+        train = self.root / "splits"
+        train.mkdir()
+        metadata = self.root / "HAM10000_metadata.csv"
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx", "age", "sex", "localization"])
+            writer.writeheader()
+            writer.writerow({"image_id": "train_i", "lesion_id": "train_l", "dx": "nv", "age": "30", "sex": "female", "localization": "back"})
+        train_rows = [{
+            "image_id": "train_i",
+            "lesion_id": "train_l",
+            "dx": "nv",
+            "age": "30",
+            "sex": "female",
+            "localization": "back",
+        }]
+        test_rows = [{
+            "image_id": "test_i",
+            "lesion_id": "test_l",
+            "dx": "mel",
+            "age": "90",
+            "sex": "male",
+            "localization": "face",
+        }]
+        train_frame = pd.DataFrame(train_rows)
+        train_frame.to_csv(train / "train.csv", index=False)
+        pd.DataFrame(test_rows).to_csv(train / "test.csv", index=False)
+
+        cache = self.root / "images_256"
+        cache.mkdir()
+        if PIL_AVAILABLE:
+            Image.new("RGB", (256, 256), "white").save(cache / "train_i.jpg")
+        else:
+            return
+
+        config_path = self.root / "eda.yaml"
+        config_path.write_text(
+            "seed: 42\n"
+            "class_names: [akiec, bcc, bkl, df, mel, nv, vasc]\n"
+            "data:\n"
+            "  metadata_csv: HAM10000_metadata.csv\n"
+            "  image_dirs: [HAM10000_images_part_1]\n"
+            "  cache_dir: images_256\n"
+            "  split_dir: splits\n",
+            encoding="utf-8",
+        )
+        from scripts.run_eda import main
+
+        with mock.patch(
+            "sys.argv",
+            [
+                "run_eda.py",
+                "--root", str(self.root),
+                "--config", str(config_path),
+                "--output-dir", str(self.root / "reports"),
+            ],
+        ):
+            main()
+        summary = json.loads((self.root / "reports" / "eda_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["sex"]["female"], 1)
+        self.assertNotIn("male", summary["sex"])
+
+
+class Phase11MetadataAndClassTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write_metadata(self, classes):
+        path = self.root / "metadata.csv"
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            for index, diagnosis in enumerate(classes):
+                writer.writerow({
+                    "image_id": f"i{index}",
+                    "lesion_id": f"l{index}",
+                    "dx": diagnosis,
+                })
+        return path
+
+    def test_valid_alternate_class_order(self):
+        alternate = ["nv", "mel", "bcc", "vasc", "df", "bkl", "akiec"]
+        path = self.write_metadata(alternate)
+        validate_metadata(path, alternate)
+
+    def test_duplicate_melanoma_class_rejected(self):
+        duplicate = ["akiec", "bcc", "bkl", "df", "mel", "mel", "vasc"]
+        path = self.write_metadata(duplicate)
+        with self.assertRaises(ValueError):
+            validate_metadata(path, duplicate)
+
+    def test_missing_class_rejected(self):
+        missing = ["akiec", "bcc", "bkl", "df", "mel", "nv"]
+        path = self.write_metadata(missing)
+        with self.assertRaises(ValueError):
+            validate_metadata(path, missing)
+
+    def test_unknown_class_rejected(self):
+        unknown = ["akiec", "bcc", "bkl", "df", "mel", "nv", "other"]
+        path = self.write_metadata(unknown)
+        with self.assertRaises(ValueError):
+            validate_metadata(path, unknown)
+
+    def test_nan_fraction_rejected(self):
+        with self.assertRaises(ValueError):
+            from src.data.splits import validate_split_fractions
+            validate_split_fractions(math.nan, 0.15, 0.15)
+
+    def test_infinite_fraction_rejected(self):
+        with self.assertRaises(ValueError):
+            from src.data.splits import validate_split_fractions
+            validate_split_fractions(math.inf, 0.0, 0.0)
+
+
+class Phase11PathTests(unittest.TestCase):
+    def setUp(self):
+        self.project = Path("/tmp/dermalens-path-test")
+        self.config = {
+            "data": {
+                "metadata_csv": "data/custom/nested/HAM10000_metadata.csv",
+                "image_dirs": ["data/custom/images_part_1", "data/custom/images_part_2"],
+                "cache_dir": "data/custom/cache",
+                "split_dir": "data/custom/splits",
+            }
+        }
+
+    def test_nested_relative_metadata_preserved(self):
+        from src.utils.paths import resolve_project_paths
+        resolved = resolve_project_paths(self.project, self.config)
+        self.assertEqual(
+            resolved["data"]["metadata_csv"],
+            str(self.project / "data/custom/nested/HAM10000_metadata.csv"),
+        )
+
+    def test_absolute_metadata_preserved(self):
+        from src.utils.paths import resolve_project_paths
+        absolute = "/var/data/test.csv"
+        config = {"data": {"metadata_csv": absolute}}
+        resolved = resolve_project_paths(self.project, config)
+        self.assertEqual(resolved["data"]["metadata_csv"], absolute)
+
+    def test_custom_cache_split_and_image_paths(self):
+        from src.utils.paths import resolve_project_paths
+        resolved = resolve_project_paths(self.project, self.config)
+        self.assertEqual(
+            resolved["data"]["cache_dir"],
+            str(self.project / "data/custom/cache"),
+        )
+        self.assertEqual(
+            resolved["data"]["split_dir"],
+            str(self.project / "data/custom/splits"),
+        )
+        self.assertEqual(
+            resolved["data"]["image_dirs"][1],
+            str(self.project / "data/custom/images_part_2"),
+        )
+
+    def test_data_root_override_preserves_nested_directories(self):
+        from src.utils.paths import resolve_project_paths
+        resolved = resolve_project_paths(
+            self.project,
+            self.config,
+            data_root="/mnt/ham",
+        )
+        self.assertEqual(
+            resolved["data"]["metadata_csv"],
+            "/mnt/ham/custom/nested/HAM10000_metadata.csv",
+        )
+        self.assertEqual(
+            resolved["data"]["cache_dir"],
+            "/mnt/ham/custom/cache",
+        )
+        self.assertEqual(
+            resolved["data"]["split_dir"],
+            "/mnt/ham/custom/splits",
+        )
+
+    def test_default_paths(self):
+        from src.utils.paths import resolve_project_paths
+        config = {
+            "data": {
+                "metadata_csv": "data/HAM10000_metadata.csv",
+                "image_dirs": ["data/HAM10000_images_part_1"],
+                "cache_dir": "data/images_256",
+                "split_dir": "data/splits",
+            }
+        }
+        resolved = resolve_project_paths("/repo", config)
+        self.assertEqual(resolved["data"]["metadata_csv"], "/repo/data/HAM10000_metadata.csv")
+
+
+@unittest.skipUnless(PANDAS_AVAILABLE and SKLEARN_AVAILABLE, "pandas and scikit-learn are required")
+class Phase11OrphanManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.metadata = self.root / "metadata.csv"
+        self.splits = self.root / "splits"
+        rows = []
+        for lesion_number in range(280):
+            diagnosis = CLASS_NAMES[lesion_number % 7]
+            for image_number in range(2):
+                rows.append({
+                    "image_id": f"i{lesion_number}_{image_number}",
+                    "lesion_id": f"l{lesion_number}",
+                    "dx": diagnosis,
+                })
+        with self.metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerows(rows)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def generate(self, seed=42):
+        reuse_or_create_splits(
+            self.metadata,
+            self.splits,
+            seed=seed,
+            train_fraction=0.70,
+            val_fraction=0.15,
+            test_fraction=0.15,
+            class_names=CLASS_NAMES,
+        )
+
+    def test_manifest_only_is_rejected(self):
+        self.generate()
+        for name in ("train", "val", "test"):
+            (self.splits / f"{name}.csv").unlink()
+        with self.assertRaises(FileNotFoundError):
+            reuse_or_create_splits(
+                self.metadata, self.splits, seed=43,
+                class_names=CLASS_NAMES,
+            )
+
+    def test_only_one_csv_is_rejected(self):
+        self.splits.mkdir()
+        (self.splits / "train.csv").write_text("image_id,lesion_id,dx\n", encoding="utf-8")
+        with self.assertRaises(FileNotFoundError):
+            reuse_or_create_splits(self.metadata, self.splits, class_names=CLASS_NAMES)
+
+    def test_two_csvs_without_manifest_are_rejected(self):
+        self.splits.mkdir()
+        (self.splits / "train.csv").write_text("image_id,lesion_id,dx\n", encoding="utf-8")
+        (self.splits / "val.csv").write_text("image_id,lesion_id,dx\n", encoding="utf-8")
+        with self.assertRaises(FileNotFoundError):
+            reuse_or_create_splits(self.metadata, self.splits, class_names=CLASS_NAMES)
+
+    def test_all_csvs_without_manifest_are_rejected(self):
+        self.generate()
+        (self.splits / "split_manifest.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            reuse_or_create_splits(self.metadata, self.splits, class_names=CLASS_NAMES)
+
+    def test_changed_seed_with_orphan_manifest_rejected(self):
+        self.generate(seed=42)
+        for name in ("train", "val", "test"):
+            (self.splits / f"{name}.csv").unlink()
+        with self.assertRaises(FileNotFoundError):
+            reuse_or_create_splits(
+                self.metadata, self.splits, seed=43,
+                class_names=CLASS_NAMES,
+            )
+
+    def test_explicit_regeneration_works(self):
+        self.generate(seed=42)
+        for name in ("train", "val", "test"):
+            (self.splits / f"{name}.csv").unlink()
+        reuse_or_create_splits(
+            self.metadata, self.splits, seed=43,
+            class_names=CLASS_NAMES, regenerate=True,
+        )
+        verify_splits(
+            self.metadata, self.splits, seed=43,
+            class_names=CLASS_NAMES,
+        )
 
 
 if __name__ == "__main__":

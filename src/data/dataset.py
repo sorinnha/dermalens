@@ -47,12 +47,20 @@ class HAM10000Dataset:
             for path in self.image_paths:
                 try:
                     with Image.open(path) as image:
+                        if image.format != "JPEG":
+                            raise RuntimeError(
+                                f"Incompatible cache format {image.format or 'unknown'} for {path}"
+                            )
+                        image.load()
                         if image.size != (cache_size, cache_size):
                             raise RuntimeError(
                                 f"Incompatible cache dimension {image.size} for {path}; "
                                 f"expected {(cache_size, cache_size)}"
                             )
-                        image.verify()
+                        if image.mode not in {"RGB", "L"}:
+                            raise RuntimeError(
+                                f"Incompatible cache mode {image.mode} for {path}"
+                            )
                 except RuntimeError:
                     raise
                 except Exception as exc:
@@ -67,6 +75,11 @@ class HAM10000Dataset:
         image_path = self.image_paths[index]
         try:
             with Image.open(image_path) as source:
+                source.load()
+                if source.mode not in {"RGB", "L"}:
+                    raise RuntimeError(
+                        f"Cached image mode is incompatible with RGB: {source.mode}"
+                    )
                 image = source.convert("RGB")
                 if self.transform is not None:
                     image = self.transform(image)

@@ -103,3 +103,42 @@ No results, metrics, figures, or model success claims are present. Reports and a
 - Training, model comparison, evaluation, and reporting remain future work.
 - Streamlit model integration and real artifact generation remain future work.
 - No dataset, pretrained model, checkpoint, credential, or fabricated metric is included.
+
+## Phase 1.1 review and implementation
+
+### Implemented corrections
+
+- Split reuse now treats the three CSV files and `split_manifest.json` as one set. Manifest-only, partial, and all-CSV-without-manifest states are rejected unless `--regenerate-splits` is explicit.
+- Cache verification now fully decodes Pillow images with `Image.load()`, detects truncated/invalid JPEG data, wrong dimensions and incompatible modes, and repairs corrupt caches from valid sources.
+- Cache identity tracking uses `cache_manifest.json`, source SHA-256 fingerprints, cache SHA-256 fingerprints, resolution, interpolation, cache format and preprocessing policy. Partial runs never set the cache complete.
+- Shared path resolution now preserves nested relative paths and consistently applies `--root`, `--config` and `--data-root`. A `data/` prefix is replaced by `--data-root`; absolute paths remain absolute.
+- Metadata class validation now requires exactly seven unique entries matching the seven configured HAM10000 classes while preserving configured ordering.
+- Split fractions reject NaN, infinity and non-numeric values.
+- Test CSV handles are opened with context managers, and Phase 1.1 adds stronger orphan-manifest, cache, path and EDA coverage.
+- EDA now raises clear errors for missing metadata or training preparation and only analyzes `train.csv` statistics.
+
+### Tests executed locally
+
+- 54 tests discovered: 20 passed, 34 skipped, 0 failed.
+- The original 26 Phase 1 tests are preserved; dependency-dependent cases were skipped locally.
+- Skips require pandas/scikit-learn, Pillow or matplotlib in the local environment.
+- `python -m compileall -q src scripts app tests`
+- `python -m unittest discover -s tests -v`
+- `python -W always::ResourceWarning -m unittest discover -s tests -v`
+- CLI `--help` checks and `git diff --check`
+
+Dependency availability determines the local skip count. Local dependencies are not installed or changed.
+
+### Pending independent verification
+
+- Full synthetic cache and split suite in an environment with pandas, scikit-learn, Pillow and Matplotlib.
+- Cache source-change, resolution-change and preprocessing-policy behavior.
+- Truncated JPEG and random-byte repair behavior.
+- Resource-warning check across the complete suite.
+
+### Pending real HAM10000 verification
+
+- Real metadata validation and split proportions.
+- Real source-image discovery and cache completeness.
+- Real training-split EDA.
+- No real dataset, pretrained weights or training results are included.

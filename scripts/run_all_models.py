@@ -76,23 +76,11 @@ def main():
         return
 
     config = load_yaml(config_path)
-    data_root = Path(args.data_root).resolve() if args.data_root else project_root / "data"
-    config["data"]["metadata_csv"] = str(
-        data_root / Path(config["data"]["metadata_csv"]).name
-    )
-    config["data"]["image_dirs"] = [
-        str(data_root / Path(path).name)
-        for path in config["data"]["image_dirs"]
-    ]
-    config["data"]["cache_dir"] = str(
-        data_root / "images_256"
-        if Path(config["data"]["cache_dir"]).name == "images_256"
-        else data_root / Path(config["data"]["cache_dir"]).name
-    )
-    config["data"]["split_dir"] = str(
-        data_root / "splits"
-        if Path(config["data"]["split_dir"]).name == "splits"
-        else data_root / Path(config["data"]["split_dir"]).name
+    from src.utils.paths import resolve_project_paths
+    config = resolve_project_paths(
+        project_root,
+        config,
+        data_root=args.data_root,
     )
     if args.batch_size:
         config["training"]["batch_size"] = args.batch_size

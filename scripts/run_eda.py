@@ -23,21 +23,14 @@ def main():
     if not config_path.is_absolute():
         config_path = project_root / config_path
     config = load_yaml(config_path)
-    config = resolve_project_paths(project_root, config)
-    data_root = Path(args.data_root).resolve() if args.data_root else project_root / "data"
-    if args.data_root:
-        config["data"]["metadata_csv"] = str(data_root / Path(config["data"]["metadata_csv"]).name)
-        config["data"]["image_dirs"] = [
-            str(data_root / Path(path).name)
-            for path in config["data"]["image_dirs"]
-        ]
-        config["data"]["cache_dir"] = str(data_root / "images_256")
-        config["data"]["split_dir"] = str(data_root / "splits")
+    config = resolve_project_paths(
+        project_root,
+        config,
+        data_root=args.data_root,
+    )
     metadata_path = Path(config["data"]["metadata_csv"])
     if not metadata_path.exists():
-        print(f"Dataset metadata not found: {metadata_path}")
-        print("No EDA figures or results have been fabricated.")
-        return
+        raise FileNotFoundError(f"Dataset metadata not found: {metadata_path}")
 
     train_split = Path(config["data"]["split_dir"]) / "train.csv"
     if not train_split.exists():
@@ -46,6 +39,14 @@ def main():
             "Run scripts/prepare_data.py first."
         )
     frame = pd.read_csv(train_split)
+    required_columns = {"dx", "image_id"}
+    missing_columns = required_columns.difference(frame.columns)
+    if missing_columns:
+        raise ValueError(
+            f"Training split missing required columns: {sorted(missing_columns)}"
+        )
+    if frame.empty:
+        raise ValueError("Training split is empty; cannot generate training EDA")
     reports = Path(args.output_dir).resolve() if args.output_dir else project_root / "reports"
     if not reports.is_absolute():
         reports = project_root / reports
@@ -66,12 +67,18 @@ def main():
     else:
         image_dirs = source_dirs
     existing_dirs = [path for path in image_dirs if path.is_dir()]
-    if existing_dirs:
+    if not existing_dirs:
+        raise FileNotFoundError(
+            "No training image cache or source image directories are available "
+            f"(cache={cache_dir}, sources={source_dirs})"
+        )
+    else:
         from PIL import Image
         import numpy as np
 
         fig, axes = plt.subplots(2, 4, figsize=(12, 6))
         axes = axes.ravel()
+        missing_samples = []
         for index, class_name in enumerate(config["class_names"]):
             row = frame[frame["dx"] == class_name].head(1)
             if len(row):
@@ -88,8 +95,15 @@ def main():
                 if image_path is not None:
                     with Image.open(image_path) as source:
                         axes[index].imshow(np.asarray(source.convert("RGB")))
+                else:
+                    missing_samples.append((class_name, image_id))
             axes[index].set_title(class_name)
             axes[index].axis("off")
+        if missing_samples:
+            raise FileNotFoundError(
+                "Missing training sample images: "
+                + ", ".join(f"{name}:{image_id}" for name, image_id in missing_samples)
+            )
         axes[-1].axis("off")
         fig.suptitle("Training-Set HAM10000 Sample Grid")
         plt.tight_layout()

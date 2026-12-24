@@ -2,34 +2,39 @@ from pathlib import Path
 from typing import Dict
 
 
-def resolve_project_paths(project_root: str | Path, config: Dict) -> Dict:
+def resolve_project_paths(
+    project_root: str | Path,
+    config: Dict,
+    data_root: str | Path | None = None,
+) -> Dict:
     root = Path(project_root).resolve()
-    data_root = root / "data"
+    override_root = Path(data_root).resolve() if data_root is not None else None
+    resolved = dict(config)
+    resolved["data"] = dict(config.get("data", {}))
+    data_config = resolved["data"]
 
-    data_config = config.setdefault("data", {})
-    metadata = data_config.get("metadata_csv", "data/HAM10000_metadata.csv")
-    metadata_path = Path(metadata)
-    if not metadata_path.is_absolute():
-        metadata_path = data_root / metadata_path.name
-    data_config["metadata_csv"] = str(metadata_path)
+    def resolve_relative(configured: str | Path) -> Path:
+        path = Path(configured)
+        if path.is_absolute():
+            return path.resolve()
+        if override_root is None:
+            return (root / path).resolve()
+        parts = path.parts
+        if parts and parts[0] == "data":
+            return (override_root.joinpath(*parts[1:])).resolve()
+        return (override_root / path).resolve()
 
-    image_dirs = data_config.get("image_dirs", [])
+    data_config["metadata_csv"] = str(
+        resolve_relative(data_config.get("metadata_csv", "data/HAM10000_metadata.csv"))
+    )
     data_config["image_dirs"] = [
-        str(root / path if not Path(path).is_absolute() else path)
-        if "HAM10000" in Path(path).name
-        else str(root / path if not Path(path).is_absolute() else path)
-        for path in image_dirs
+        str(resolve_relative(path))
+        for path in data_config.get("image_dirs", [])
     ]
-
-    cache_dir = data_config.get("cache_dir", "data/images_256")
-    cache_path = Path(cache_dir)
-    if not cache_path.is_absolute():
-        cache_path = root / cache_path
-    data_config["cache_dir"] = str(cache_path)
-
-    split_dir = data_config.get("split_dir", "data/splits")
-    split_path = Path(split_dir)
-    if not split_path.is_absolute():
-        split_path = root / split_path
-    data_config["split_dir"] = str(split_path)
-    return config
+    data_config["cache_dir"] = str(
+        resolve_relative(data_config.get("cache_dir", "data/images_256"))
+    )
+    data_config["split_dir"] = str(
+        resolve_relative(data_config.get("split_dir", "data/splits"))
+    )
+    return resolved

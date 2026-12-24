@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Dict, Iterable, Sequence
 
@@ -18,8 +19,14 @@ def validate_metadata(
         raise FileNotFoundError(f"Metadata file not found: {path}")
 
     names = list(class_names)
+    if len(names) != 7:
+        raise ValueError("Configured classes must contain exactly seven entries")
+    if len(set(names)) != 7:
+        raise ValueError("Configured classes must not contain duplicate entries")
     if set(names) != set(CLASS_NAMES):
-        raise ValueError("Configured classes must contain exactly the seven HAM10000 classes")
+        raise ValueError(
+            "Configured classes must contain exactly the seven HAM10000 classes"
+        )
 
     with path.open("r", newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
@@ -65,6 +72,10 @@ def validate_metadata(
 
 def validate_split_fractions(train_fraction: float, val_fraction: float, test_fraction: float) -> None:
     fractions = (train_fraction, val_fraction, test_fraction)
+    if any(not isinstance(fraction, (int, float)) for fraction in fractions):
+        raise ValueError("Split fractions must be finite numbers")
+    if any(not math.isfinite(float(fraction)) for fraction in fractions):
+        raise ValueError("Split fractions must be finite numbers")
     if any(fraction <= 0.0 or fraction >= 1.0 for fraction in fractions):
         raise ValueError("Split fractions must be strictly between 0 and 1")
     if abs(sum(fractions) - 1.0) > 1e-6:
@@ -396,6 +407,19 @@ def reuse_or_create_splits(
     paths = {name: output / f"{name}.csv" for name in ("train", "val", "test")}
     manifest_path = output / "split_manifest.json"
     existing = [path.exists() for path in paths.values()]
+    manifest_exists = manifest_path.exists()
+    existing_count = sum(existing) + int(manifest_exists)
+    any_existing = existing_count > 0
+    all_existing = all(existing) and manifest_exists
+
+    if any_existing and not all_existing and not regenerate:
+        existing_names = [path.name for path, present in zip(paths.values(), existing) if present]
+        if manifest_exists:
+            existing_names.append(manifest_path.name)
+        raise FileNotFoundError(
+            "Incomplete split set; found " + ", ".join(existing_names) +
+            ". Use --regenerate-splits deliberately to replace the complete set."
+        )
 
     if regenerate:
         return prepare_stratified_group_splits(
@@ -408,18 +432,7 @@ def reuse_or_create_splits(
             class_names,
         )
 
-    if any(existing) and not all(existing):
-        missing = [path.name for path, present in zip(paths.values(), existing) if not present]
-        raise FileNotFoundError(
-            "Incomplete saved split set; missing " + ", ".join(missing) +
-            ". Use --regenerate-splits deliberately to create a complete set."
-        )
-    if all(existing):
-        if not manifest_path.exists():
-            raise FileNotFoundError(
-                f"Saved split files exist but {manifest_path} is missing. "
-                "Use --regenerate-splits deliberately."
-            )
+    if all_existing:
         verify_splits(
             metadata_csv,
             output,
