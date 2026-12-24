@@ -63,3 +63,43 @@
 ## Honest placeholders
 
 No results, metrics, figures, or model success claims are present. Reports and app state explicitly indicate that training has not run.
+
+## Phase 1 review and implementation
+
+### Files changed
+
+- `src/data/splits.py`: metadata validation, deterministic lesion-level splitting, split manifests, reuse, fingerprinting, and saved-split verification.
+- `src/data/dataset.py`: precomputed paths and labels, cache dimension checks, PIL context managers, and clear missing/corrupt-image errors.
+- `scripts/prepare_data.py`: source/cache verification, `--regenerate-splits`, split reuse, partial-cache warnings, and complete-cache checks.
+- `scripts/run_eda.py`: training-split-only EDA for class, sample, age, sex, and localization summaries.
+- `scripts/run_all_models.py`: verification of saved splits and cache configuration before training starts.
+- `src/utils/paths.py`: shared repository-relative path resolution.
+- `configs/default.yaml`, `src/utils/paths.py`: existing split and cache configuration remains authoritative.
+- `tests/test_phase1.py`: synthetic Phase 1 regression coverage.
+- Phase 1 test discovery currently reports 26 tests: 9 passed, 17 skipped, 0 failed.
+- Skipped reasons: 15 split/cache tests require pandas, scikit-learn, or Pillow; 2 Pillow cache tests require Pillow.
+
+### Completed requirements
+
+- Metadata is validated for required/empty/duplicate/conflicting values and the exact configured seven classes.
+- Lesions are sorted deterministically before stratified splitting; identical metadata and seed produce identical memberships regardless of source row order.
+- Generated split files and `split_manifest.json` are saved deterministically, including SHA-256 metadata and file fingerprints.
+- Existing complete split sets are reused without overwriting; partial sets and missing manifests raise explicit errors.
+- `--regenerate-splits` is opt-in and never runs automatically.
+- Reuse and training verify disjoint lesion sets, unique and non-overlapping image IDs, exact-one coverage, original lesion/diagnosis mappings, non-empty splits, all seven classes, manifest configuration, and saved fingerprints.
+- EDA reads only `data/splits/train.csv` and uses cached or source training images.
+- Cache handling verifies source directories, metadata coverage, dimensions, corruption, reuse, and partial caches.
+- Dataset paths and integer labels are precomputed and images are opened with PIL context managers.
+
+### Remaining real-dataset verification
+
+- HAM10000 metadata and source directories have not been downloaded or tested here.
+- Real split proportions and class representation must be verified after preparation.
+- Real cached-image dimensions and source coverage remain untested.
+- Real-dataset EDA figures remain pending.
+
+### Future phases
+
+- Training, model comparison, evaluation, and reporting remain future work.
+- Streamlit model integration and real artifact generation remain future work.
+- No dataset, pretrained model, checkpoint, credential, or fabricated metric is included.

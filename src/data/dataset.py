@@ -9,29 +9,70 @@ class HAM10000Dataset:
         class_names: Sequence[str],
         image_dir: str | Path,
         transform=None,
+        cache_size: Optional[int] = None,
     ) -> None:
         import pandas as pd
 
-        self.frame = pd.read_csv(split_csv)
         self.class_names = list(class_names)
         self.class_to_idx = {name: idx for idx, name in enumerate(self.class_names)}
         self.image_dir = Path(image_dir)
         self.transform = transform
+        frame = pd.read_csv(split_csv)
+        required = {"image_id", "dx"}
+        missing = required.difference(frame.columns)
+        if missing:
+            raise ValueError(f"Split missing required columns: {sorted(missing)}")
+        unknown = set(frame["dx"].astype(str)).difference(self.class_to_idx)
+        if unknown:
+            raise ValueError(f"Split contains unknown diagnoses: {sorted(unknown)}")
+        self.image_paths = [
+            self.image_dir / f"{image_id}.jpg"
+            for image_id in frame["image_id"].astype(str)
+        ]
+        self.labels = [
+            self.class_to_idx[str(diagnosis)]
+            for diagnosis in frame["dx"]
+        ]
+        missing_paths = [path for path in self.image_paths if not path.exists()]
+        if missing_paths:
+            raise FileNotFoundError(
+                f"Missing cached images: {len(missing_paths)} "
+                f"(first example: {missing_paths[0]})"
+            )
+        if cache_size is not None:
+            try:
+                from PIL import Image
+            except ImportError as exc:
+                raise ImportError("Pillow is required to validate cached images") from exc
+            for path in self.image_paths:
+                try:
+                    with Image.open(path) as image:
+                        if image.size != (cache_size, cache_size):
+                            raise RuntimeError(
+                                f"Incompatible cache dimension {image.size} for {path}; "
+                                f"expected {(cache_size, cache_size)}"
+                            )
+                        image.verify()
+                except RuntimeError:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError(f"Corrupted cached image {path}: {exc}") from exc
 
     def __len__(self) -> int:
-        return len(self.frame)
+        return len(self.image_paths)
 
     def __getitem__(self, index: int):
         from PIL import Image
 
-        row = self.frame.iloc[index]
-        image_path = self.image_dir / f"{row['image_id']}.jpg"
-        if not image_path.exists():
-            raise FileNotFoundError(f"Missing image: {image_path}")
-        image = Image.open(image_path).convert("RGB")
-        if self.transform is not None:
-            image = self.transform(image)
-        label = self.class_to_idx[str(row["dx"])]
+        image_path = self.image_paths[index]
+        try:
+            with Image.open(image_path) as source:
+                image = source.convert("RGB")
+                if self.transform is not None:
+                    image = self.transform(image)
+        except Exception as exc:
+            raise RuntimeError(f"Could not read cached image {image_path}: {exc}") from exc
+        label = self.labels[index]
         return image, label
 
 

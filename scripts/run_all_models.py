@@ -64,6 +64,8 @@ def main():
             save_confusion_matrix,
             save_roc_and_pr_curves,
         )
+        from src.data.splits import verify_splits
+        from scripts.prepare_data import verify_cache
     except ImportError as exc:
         print(f"ML dependencies are not available here: {exc}")
         print("No training or download was performed.")
@@ -105,11 +107,39 @@ def main():
     for required in [split_dir / "train.csv", split_dir / "val.csv", split_dir / "test.csv"]:
         if not required.exists():
             raise FileNotFoundError(f"Missing split: {required}. Run scripts/prepare_data.py first.")
+    verify_splits(
+        config["data"]["metadata_csv"],
+        split_dir,
+        seed=int(config["seed"]),
+        train_fraction=float(config["split"]["train"]),
+        val_fraction=float(config["split"]["val"]),
+        test_fraction=float(config["split"]["test"]),
+        class_names=class_names,
+    )
+    verify_cache(config, require_complete=True)
 
     train_frame = pd.read_csv(split_dir / "train.csv")
-    train_dataset = HAM10000Dataset(split_dir / "train.csv", class_names, data_dir, build_transforms(config, True))
-    val_dataset = HAM10000Dataset(split_dir / "val.csv", class_names, data_dir, build_transforms(config, False))
-    test_dataset = HAM10000Dataset(split_dir / "test.csv", class_names, data_dir, build_transforms(config, False))
+    train_dataset = HAM10000Dataset(
+        split_dir / "train.csv",
+        class_names,
+        data_dir,
+        build_transforms(config, True),
+        cache_size=int(config["data"]["cache_size"]),
+    )
+    val_dataset = HAM10000Dataset(
+        split_dir / "val.csv",
+        class_names,
+        data_dir,
+        build_transforms(config, False),
+        cache_size=int(config["data"]["cache_size"]),
+    )
+    test_dataset = HAM10000Dataset(
+        split_dir / "test.csv",
+        class_names,
+        data_dir,
+        build_transforms(config, False),
+        cache_size=int(config["data"]["cache_size"]),
+    )
 
     num_workers = int(config["training"]["num_workers"])
     batch_size = int(config["training"]["batch_size"])
