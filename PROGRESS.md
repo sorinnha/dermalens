@@ -142,3 +142,13 @@ Dependency availability determines the local skip count. Local dependencies are 
 - Real source-image discovery and cache completeness.
 - Real training-split EDA.
 - No real dataset, pretrained weights or training results are included.
+
+## Phase 1 final corrections
+
+- Corrected the JPEG source-change regression test to use tolerant RGB pixel ranges and `getpixel((0, 0))`; it also checks source/cache fingerprints and cache completeness.
+- `verify_cache()` now requires a valid manifest entry for every metadata image, validates SHA-256 fields and dimensions, and rejects malformed, missing, mismatched and obsolete entries. Incomplete checks return diagnostics; strict checks raise.
+- `cache_images()` prunes obsolete manifest entries, preserves relevant valid cache entries, and regenerates missing or invalid entries.
+- Cache manifest writes are atomic via a same-directory temporary file and `os.replace()`. Preparation is marked incomplete before processing, writes progress every 100 regenerated images, and always writes the final state. A partial run stays incomplete.
+- Added cache manifest, obsolete metadata, periodic-write, interruption-recovery and JPEG regression tests.
+- Current local validation: 69 tests discovered, 20 passed, 49 skipped, 0 failed. Skips are due to unavailable Pillow, pandas, scikit-learn and matplotlib dependencies. No ResourceWarnings appeared in the warning-enabled run.
+- Pending: independent full-dependency test run and real HAM10000 verification. No dataset or model training was run.

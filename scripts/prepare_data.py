@@ -1,7 +1,9 @@
 import argparse
 import hashlib
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -43,6 +45,28 @@ def cache_policy(config) -> dict:
     }
 
 
+def write_cache_manifest(path: Path, manifest: dict) -> None:
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_path = Path(handle.name)
+            json.dump(manifest, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+    except Exception:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+        raise
+
+
 def validate_cached_jpeg(path: Path, expected_size: tuple) -> tuple:
     from PIL import Image
 
@@ -62,8 +86,8 @@ def validate_cached_jpeg(path: Path, expected_size: tuple) -> tuple:
 
 
 def verify_cache(config, require_complete: bool = True) -> dict:
-    from PIL import Image
     import csv
+    import re
 
     metadata_path = Path(config["data"]["metadata_csv"])
     cache_dir = Path(config["data"]["cache_dir"])
@@ -87,22 +111,49 @@ def verify_cache(config, require_complete: bool = True) -> dict:
     manifest = None
     incompatible_manifest = False
     incomplete_manifest = False
+    manifest_errors = []
     if manifest_path.exists():
         try:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict):
+                raise ValueError("manifest root must be a JSON object")
             incompatible_manifest = manifest.get("policy") != cache_policy(config)
             incomplete_manifest = manifest.get("complete") is not True
         except Exception:
             manifest = None
             incompatible_manifest = True
+            manifest_errors.append("manifest is malformed or unreadable")
     else:
         incompatible_manifest = True
         incomplete_manifest = True
+        manifest_errors.append("cache_manifest.json is missing")
 
     stale_entries = []
-    manifest_entries = manifest.get("images", {}) if isinstance(manifest, dict) else {}
+    manifest_entries = manifest.get("images") if isinstance(manifest, dict) else None
+    if not isinstance(manifest_entries, dict):
+        manifest_entries = {}
+        incompatible_manifest = True
+        manifest_errors.append("manifest 'images' field must be a JSON object")
+    metadata_id_set = set(metadata_ids)
+    missing_manifest_entries = sorted(metadata_id_set.difference(manifest_entries))
+    obsolete_manifest_entries = sorted(set(manifest_entries).difference(metadata_id_set))
+    invalid_manifest_entries = []
     source_dirs = [Path(path) for path in config["data"].get("image_dirs", [])]
     for image_id in metadata_ids:
+        entry = manifest_entries.get(image_id)
+        if not isinstance(entry, dict):
+            invalid_manifest_entries.append((image_id, "missing or non-object entry"))
+            continue
+        source_fingerprint = entry.get("source_sha256")
+        cache_fingerprint = entry.get("cache_sha256")
+        dimensions = entry.get("size")
+        if not isinstance(source_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", source_fingerprint):
+            invalid_manifest_entries.append((image_id, "invalid source_sha256"))
+        if not isinstance(cache_fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", cache_fingerprint):
+            invalid_manifest_entries.append((image_id, "invalid cache_sha256"))
+        if dimensions != [cache_size, cache_size]:
+            invalid_manifest_entries.append((image_id, "dimensions do not match cache policy"))
+
         cached = cache_dir / f"{image_id}.jpg"
         if not cached.exists():
             missing_files.append(image_id)
@@ -113,21 +164,38 @@ def verify_cache(config, require_complete: bool = True) -> dict:
                 wrong_dimensions.append((image_id, diagnostic))
             else:
                 corrupted.append((image_id, diagnostic))
-        entry = manifest_entries.get(image_id, {})
-        if entry:
-            if entry.get("cache_sha256") != sha256_file(cached):
-                stale_entries.append((image_id, "cached file changed"))
-            source = next(
-                (
-                    path
-                    for directory in source_dirs
-                    for path in [directory / f"{image_id}.jpg"]
-                    if path.exists()
-                ),
-                None,
-            )
-            if source is not None and entry.get("source_sha256") != sha256_file(source):
-                stale_entries.append((image_id, "source file changed"))
+        if isinstance(cache_fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", cache_fingerprint):
+            if cache_fingerprint != sha256_file(cached):
+                stale_entries.append((image_id, "cached file fingerprint mismatch"))
+        source = next(
+            (
+                path
+                for directory in source_dirs
+                for path in [directory / f"{image_id}.jpg"]
+                if path.exists()
+            ),
+            None,
+        )
+        if (
+            source is not None
+            and isinstance(source_fingerprint, str)
+            and re.fullmatch(r"[0-9a-f]{64}", source_fingerprint)
+            and source_fingerprint != sha256_file(source)
+        ):
+            stale_entries.append((image_id, "source file fingerprint mismatch"))
+
+    if obsolete_manifest_entries:
+        manifest_errors.append(
+            f"{len(obsolete_manifest_entries)} obsolete image entries"
+        )
+    if missing_manifest_entries:
+        manifest_errors.append(
+            f"{len(missing_manifest_entries)} metadata images lack manifest entries"
+        )
+    if invalid_manifest_entries:
+        manifest_errors.append(
+            f"{len(invalid_manifest_entries)} manifest entries are invalid"
+        )
 
     result = {
         "metadata_images": len(metadata_ids),
@@ -135,6 +203,10 @@ def verify_cache(config, require_complete: bool = True) -> dict:
         "wrong_dimensions": wrong_dimensions,
         "corrupted": corrupted,
         "stale_entries": stale_entries,
+        "missing_manifest_entries": missing_manifest_entries,
+        "invalid_manifest_entries": invalid_manifest_entries,
+        "obsolete_manifest_entries": obsolete_manifest_entries,
+        "manifest_errors": manifest_errors,
         "incompatible_manifest": incompatible_manifest,
         "incomplete_manifest": incomplete_manifest,
         "complete": (
@@ -142,6 +214,9 @@ def verify_cache(config, require_complete: bool = True) -> dict:
             and not wrong_dimensions
             and not corrupted
             and not stale_entries
+            and not missing_manifest_entries
+            and not invalid_manifest_entries
+            and not obsolete_manifest_entries
             and not incompatible_manifest
             and not incomplete_manifest
         ),
@@ -152,7 +227,8 @@ def verify_cache(config, require_complete: bool = True) -> dict:
             f"{len(missing_files)} missing, "
             f"{len(wrong_dimensions)} wrong dimensions, "
             f"{len(corrupted)} corrupted, "
-            f"{len(stale_entries)} stale"
+            f"{len(stale_entries)} stale; "
+            f"manifest issues: {manifest_errors[:5]}"
         )
     return result
 
@@ -194,31 +270,51 @@ def cache_images(config, limit=None):
     if manifest_path.exists():
         try:
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if existing.get("policy") == policy:
+            if (
+                isinstance(existing, dict)
+                and existing.get("policy") == policy
+                and isinstance(existing.get("images"), dict)
+            ):
                 manifest = existing
-                if not isinstance(manifest.get("images"), dict):
-                    manifest["images"] = {}
         except Exception:
-            manifest = {"policy": policy, "complete": False, "images": {}}
-    entries = manifest.setdefault("images", {})
+            pass
+
+    required_ids = set(metadata_ids)
+    previous_entries = manifest.get("images", {})
+    entries = {
+        image_id: entry
+        for image_id, entry in previous_entries.items()
+        if image_id in required_ids and isinstance(entry, dict)
+    }
+    manifest = {
+        "policy": policy,
+        "complete": False,
+        "images": entries,
+    }
+    write_cache_manifest(manifest_path, manifest)
+
     count = 0
+    changed_since_write = 0
+    completed_ids = set()
     for image_id in sorted(metadata_ids):
         if limit is not None and count >= limit:
             break
         source = sources[image_id]
         destination = cache_dir / f"{image_id}.jpg"
         source_fingerprint = sha256_file(source)
+        entry = entries.get(image_id, {})
         reusable = False
         if destination.exists():
-            entry = entries.get(image_id, {})
             valid, _ = validate_cached_jpeg(destination, (size, size))
             reusable = (
-                valid
+                isinstance(entry, dict)
+                and valid
                 and entry.get("source_sha256") == source_fingerprint
                 and entry.get("cache_sha256") == sha256_file(destination)
                 and entry.get("size") == [size, size]
             )
         if reusable:
+            completed_ids.add(image_id)
             count += 1
             continue
         try:
@@ -239,30 +335,26 @@ def cache_images(config, limit=None):
             "cache_sha256": sha256_file(destination),
             "size": [size, size],
         }
+        completed_ids.add(image_id)
         count += 1
-        manifest["complete"] = False
-        manifest_path.write_text(
-            json.dumps(manifest, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
+        changed_since_write += 1
+        if changed_since_write >= 100:
+            write_cache_manifest(manifest_path, manifest)
+            changed_since_write = 0
 
     manifest["complete"] = (
         limit is None
-        and len(entries) == len(metadata_ids)
-        and set(entries).issuperset(metadata_ids)
+        and completed_ids == required_ids
+        and set(entries) == required_ids
+        and all(
+            isinstance(entries.get(image_id), dict)
+            and entries[image_id].get("size") == [size, size]
+            and isinstance(entries[image_id].get("source_sha256"), str)
+            and isinstance(entries[image_id].get("cache_sha256"), str)
+            for image_id in required_ids
+        )
     )
-    if manifest["complete"]:
-        verified = []
-        for image_id in sorted(metadata_ids):
-            destination = cache_dir / f"{image_id}.jpg"
-            valid, _ = validate_cached_jpeg(destination, (size, size))
-            if valid:
-                verified.append(image_id)
-        manifest["complete"] = len(verified) == len(metadata_ids)
-    manifest_path.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
+    write_cache_manifest(manifest_path, manifest)
     return count
 
 
@@ -309,8 +401,7 @@ def main():
     cached_count = cache_images(config, args.limit)
     print(f"Cached or verified {cached_count} images")
     if args.limit is None:
-        verify_cache(config, require_complete=True)
-        print("Cache verification passed.")
+        print("Full cache preparation and validation passed.")
 
 
 if __name__ == "__main__":

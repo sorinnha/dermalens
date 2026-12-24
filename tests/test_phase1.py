@@ -355,6 +355,12 @@ class Phase1CacheAndEDATests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def write_metadata_rows(self, path, rows):
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerows(rows)
+
     def test_24_cache_completeness_verification_works(self):
         from scripts.prepare_data import cache_images, verify_cache
 
@@ -466,7 +472,7 @@ class Phase1CacheAndEDATests(unittest.TestCase):
         self.assertTrue(result["complete"])
 
     def test_changed_source_invalidates_cached_image(self):
-        from scripts.prepare_data import cache_images
+        from scripts.prepare_data import cache_images, sha256_file, verify_cache
 
         root = Path(self.temp.name)
         source = root / "source"
@@ -488,14 +494,31 @@ class Phase1CacheAndEDATests(unittest.TestCase):
         }
         cache_images(config)
         cached = cache / "i1.jpg"
+        manifest_path = cache / "cache_manifest.json"
+        initial_entry = json.loads(manifest_path.read_text(encoding="utf-8"))["images"]["i1"]
+        initial_source_fingerprint = sha256_file(source / "i1.jpg")
+        initial_cache_fingerprint = sha256_file(cached)
         with Image.open(cached) as cached_red:
-            red_pixels = list(cached_red.convert("RGB").getdata())[:1]
+            red_pixel = cached_red.convert("RGB").getpixel((0, 0))
         Image.new("RGB", (300, 300), "blue").save(source / "i1.jpg")
+        changed_source_fingerprint = sha256_file(source / "i1.jpg")
         cache_images(config)
         with Image.open(cached) as repaired:
-            blue_pixels = list(repaired.convert("RGB").getdata())[:1]
-        self.assertEqual(red_pixels[0][0], 255)
-        self.assertEqual(blue_pixels[0][2], 255)
+            blue_pixel = repaired.convert("RGB").getpixel((0, 0))
+        changed_cache_fingerprint = sha256_file(cached)
+        changed_entry = json.loads(manifest_path.read_text(encoding="utf-8"))["images"]["i1"]
+        self.assertGreaterEqual(red_pixel[0], 245)
+        self.assertLess(red_pixel[1], 10)
+        self.assertLess(red_pixel[2], 10)
+        self.assertGreaterEqual(blue_pixel[2], 245)
+        self.assertLess(blue_pixel[0], 10)
+        self.assertLess(blue_pixel[1], 10)
+        self.assertNotEqual(red_pixel, blue_pixel)
+        self.assertNotEqual(initial_source_fingerprint, changed_source_fingerprint)
+        self.assertNotEqual(initial_cache_fingerprint, changed_cache_fingerprint)
+        self.assertNotEqual(initial_entry["source_sha256"], changed_entry["source_sha256"])
+        self.assertNotEqual(initial_entry["cache_sha256"], changed_entry["cache_sha256"])
+        self.assertTrue(verify_cache(config, require_complete=True)["complete"])
 
     def test_missing_or_incompatible_cache_manifest_is_incomplete(self):
         from scripts.prepare_data import verify_cache
@@ -519,6 +542,228 @@ class Phase1CacheAndEDATests(unittest.TestCase):
         result = verify_cache(config, require_complete=False)
         self.assertFalse(result["complete"])
         self.assertTrue(result["incompatible_manifest"])
+
+    def create_cache_fixture(self, image_ids=("i1",)):
+        from scripts.prepare_data import cache_images
+
+        root = Path(self.temp.name)
+        source = root / "source"
+        cache = root / "images_256"
+        source.mkdir(exist_ok=True)
+        metadata = root / "metadata.csv"
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            for index, image_id in enumerate(image_ids):
+                writer.writerow({
+                    "image_id": image_id,
+                    "lesion_id": f"l{index}",
+                    "dx": "nv",
+                })
+        for image_id in image_ids:
+            Image.new("RGB", (300, 300), "red").save(source / f"{image_id}.jpg")
+        config = {
+            "data": {
+                "metadata_csv": str(metadata),
+                "image_dirs": [str(source)],
+                "cache_dir": str(cache),
+                "cache_size": 256,
+            }
+        }
+        cache_images(config)
+        return root, source, cache, metadata, config
+
+    def assert_manifest_mutation_is_rejected(self, mutation):
+        from scripts.prepare_data import verify_cache
+
+        self.temp.cleanup()
+        self.temp = tempfile.TemporaryDirectory()
+        _, _, cache, _, config = self.create_cache_fixture()
+        manifest_path = cache / "cache_manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        mutation(manifest)
+        manifest["complete"] = True
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        result = verify_cache(config, require_complete=False)
+        self.assertFalse(result["complete"])
+        with self.assertRaises(RuntimeError):
+            verify_cache(config, require_complete=True)
+
+    def test_missing_individual_manifest_entry_is_rejected(self):
+        self.assert_manifest_mutation_is_rejected(
+            lambda manifest: manifest["images"].pop("i1")
+        )
+
+    def test_empty_individual_manifest_entry_is_rejected(self):
+        self.assert_manifest_mutation_is_rejected(
+            lambda manifest: manifest["images"].update({"i1": {}})
+        )
+
+    def test_missing_cached_image_fingerprint_is_rejected(self):
+        self.assert_manifest_mutation_is_rejected(
+            lambda manifest: manifest["images"]["i1"].pop("cache_sha256")
+        )
+
+    def test_missing_source_image_fingerprint_is_rejected(self):
+        self.assert_manifest_mutation_is_rejected(
+            lambda manifest: manifest["images"]["i1"].pop("source_sha256")
+        )
+
+    def test_incorrect_manifest_dimensions_are_rejected(self):
+        self.assert_manifest_mutation_is_rejected(
+            lambda manifest: manifest["images"]["i1"].update({"size": [128, 128]})
+        )
+
+    def test_malformed_images_dictionary_is_rejected(self):
+        self.assert_manifest_mutation_is_rejected(
+            lambda manifest: manifest.update({"images": []})
+        )
+
+    def test_valid_replacement_jpeg_without_manifest_entry_is_rejected(self):
+        from scripts.prepare_data import verify_cache
+
+        _, _, cache, _, config = self.create_cache_fixture()
+        manifest_path = cache / "cache_manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["images"].pop("i1")
+        manifest["complete"] = True
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        Image.new("RGB", (256, 256), "blue").save(cache / "i1.jpg")
+        result = verify_cache(config, require_complete=False)
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["missing_manifest_entries"], ["i1"])
+
+    def test_complete_valid_manifest_passes_verification(self):
+        from scripts.prepare_data import verify_cache
+
+        _, _, _, _, config = self.create_cache_fixture()
+        self.assertTrue(verify_cache(config, require_complete=True)["complete"])
+
+    def test_metadata_removal_prunes_obsolete_manifest_entries(self):
+        from scripts.prepare_data import cache_images, verify_cache
+
+        _, _, cache, metadata, config = self.create_cache_fixture(("i1", "i2"))
+        self.write_metadata_rows(
+            metadata,
+            [{"image_id": "i1", "lesion_id": "l0", "dx": "nv"}],
+        )
+        cache_images(config)
+        manifest = json.loads((cache / "cache_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest["images"]), {"i1"})
+        self.assertTrue(verify_cache(config, require_complete=True)["complete"])
+
+    def test_metadata_addition_builds_new_manifest_entry(self):
+        from scripts.prepare_data import cache_images, verify_cache
+
+        _, source, cache, metadata, config = self.create_cache_fixture(("i1",))
+        Image.new("RGB", (300, 300), "blue").save(source / "i2.jpg")
+        self.write_metadata_rows(metadata, [
+            {"image_id": "i1", "lesion_id": "l0", "dx": "nv"},
+            {"image_id": "i2", "lesion_id": "l1", "dx": "nv"},
+        ])
+        cache_images(config)
+        manifest = json.loads((cache / "cache_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest["images"]), {"i1", "i2"})
+        self.assertTrue(verify_cache(config, require_complete=True)["complete"])
+
+    def test_metadata_image_replacement_prunes_and_rebuilds(self):
+        from scripts.prepare_data import cache_images, verify_cache
+
+        _, source, cache, metadata, config = self.create_cache_fixture(("i1",))
+        Image.new("RGB", (300, 300), "blue").save(source / "i2.jpg")
+        self.write_metadata_rows(
+            metadata,
+            [{"image_id": "i2", "lesion_id": "l2", "dx": "nv"}],
+        )
+        cache_images(config)
+        manifest = json.loads((cache / "cache_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest["images"]), {"i2"})
+        self.assertTrue(verify_cache(config, require_complete=True)["complete"])
+
+    def test_repeated_preparation_after_metadata_changes_stays_consistent(self):
+        from scripts.prepare_data import cache_images, verify_cache
+
+        _, _, cache, metadata, config = self.create_cache_fixture(("i1", "i2"))
+        self.write_metadata_rows(
+            metadata,
+            [{"image_id": "i2", "lesion_id": "l1", "dx": "nv"}],
+        )
+        cache_images(config)
+        cache_images(config)
+        manifest = json.loads((cache / "cache_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(manifest["images"]), {"i2"})
+        self.assertTrue(verify_cache(config, require_complete=True)["complete"])
+
+    def test_periodic_manifest_writes_are_batched_and_final_is_complete(self):
+        from scripts.prepare_data import cache_images, write_cache_manifest
+
+        root = Path(self.temp.name)
+        source = root / "source"
+        cache = root / "images_256"
+        source.mkdir()
+        metadata = root / "metadata.csv"
+        image_ids = [f"i{index:03d}" for index in range(205)]
+        with metadata.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=["image_id", "lesion_id", "dx"])
+            writer.writeheader()
+            writer.writerows({
+                "image_id": image_id,
+                "lesion_id": f"l{index}",
+                "dx": "nv",
+            } for index, image_id in enumerate(image_ids))
+        for image_id in image_ids:
+            Image.new("RGB", (16, 16), "green").save(source / f"{image_id}.jpg")
+        config = {
+            "data": {
+                "metadata_csv": str(metadata),
+                "image_dirs": [str(source)],
+                "cache_dir": str(cache),
+                "cache_size": 16,
+            }
+        }
+        with mock.patch(
+            "scripts.prepare_data.write_cache_manifest",
+            wraps=write_cache_manifest,
+        ) as writer:
+            cache_images(config)
+        self.assertLess(writer.call_count, len(image_ids))
+        self.assertGreaterEqual(writer.call_count, 4)
+        manifest = json.loads((cache / "cache_manifest.json").read_text(encoding="utf-8"))
+        self.assertTrue(manifest["complete"])
+        self.assertEqual(set(manifest["images"]), set(image_ids))
+
+    def test_interrupted_preparation_recovers_on_next_run(self):
+        from scripts.prepare_data import cache_images
+
+        root, source, cache, _, config = self.create_cache_fixture(("i1", "i2"))
+        manifest_path = cache / "cache_manifest.json"
+        (cache / "i2.jpg").write_bytes(b"corrupted cache entry")
+        original_open = Image.open
+
+        def fail_second_source(path, *args, **kwargs):
+            if Path(path) == source / "i2.jpg":
+                raise OSError("simulated interrupted source read")
+            return original_open(path, *args, **kwargs)
+
+        with mock.patch("PIL.Image.open", side_effect=fail_second_source):
+            with self.assertRaises(RuntimeError):
+                cache_images(config)
+        interrupted = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertFalse(interrupted["complete"])
+        cache_images(config)
+        recovered = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertTrue(recovered["complete"])
+
+    def test_atomic_manifest_write_preserves_previous_file_on_failure(self):
+        from scripts.prepare_data import write_cache_manifest
+
+        root = Path(self.temp.name)
+        manifest_path = root / "cache_manifest.json"
+        manifest_path.write_text('{"complete": true}', encoding="utf-8")
+        with mock.patch("scripts.prepare_data.json.dump", side_effect=OSError("write failed")):
+            with self.assertRaises(OSError):
+                write_cache_manifest(manifest_path, {"complete": False})
+        self.assertEqual(manifest_path.read_text(encoding="utf-8"), '{"complete": true}')
 
     def test_changed_cache_resolution_invalidates_manifest(self):
         from scripts.prepare_data import cache_images, verify_cache
