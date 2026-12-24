@@ -35,4 +35,21 @@ def get_loss(loss_name: str, class_weights=None, label_smoothing: float = 0.05):
                 return losses.mean()
 
         return FocalLoss(weight)
-    return nn.CrossEntropyLoss(weight=weight, label_smoothing=label_smoothing)
+
+    class WeightedCrossEntropyLoss(nn.Module):
+        def __init__(self, weight, smoothing: float):
+            super().__init__()
+            self.weight = weight
+            self.smoothing = smoothing
+
+        def forward(self, logits, targets):
+            weight = self.weight.to(logits.device) if self.weight is not None else None
+            loss = nn.functional.cross_entropy(
+                logits,
+                targets,
+                weight=weight,
+                label_smoothing=self.smoothing,
+            )
+            return loss
+
+    return WeightedCrossEntropyLoss(weight, label_smoothing)

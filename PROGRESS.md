@@ -12,6 +12,8 @@
 - Added the Streamlit app with all three tabs and missing-model handling.
 - Added Colab setup/training notebook skeleton.
 - Added requirements, README, beginner steps, report placeholders, and .gitignore.
+- Added configurable train/validation/test split ratios and class-weighted GPU-safe loss handling.
+- Added per-class ROC-AUC and PR-AUC fields plus complete 10-bin reliability diagrams.
 
 ## Left
 
@@ -54,6 +56,8 @@
 - The Colab notebook and model-config JSON pass JSON parsing.
 - Script arguments used by the notebook were checked against `argparse`.
 - `__pycache__/` and `*.py[cod]` are ignored by Git.
+- Placeholder report generation completes with no fabricated metrics.
+- Synthetic validation requiring NumPy/pandas dependencies could not run because ML dependencies are intentionally not installed.
 - No fabricated metrics or results are stored.
 
 ## Honest placeholders

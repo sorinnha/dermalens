@@ -52,6 +52,21 @@ def calculate_metrics(
         metrics["weighted_auc"] = None
         metrics["macro_pr_auc"] = None
 
+    per_class_auc = {}
+    per_class_pr_auc = {}
+    try:
+        for index, name in enumerate(names):
+            binary_targets = targets == index
+            if len(np.unique(binary_targets)) == 2:
+                per_class_auc[name] = float(
+                    roc_auc_score(binary_targets, probabilities[:, index])
+                )
+                per_class_pr_auc[name] = float(
+                    average_precision_score(binary_targets, probabilities[:, index])
+                )
+    except ValueError:
+        pass
+
     per_class = []
     for index, name in enumerate(names):
         per_class.append(
@@ -61,6 +76,8 @@ def calculate_metrics(
                 "recall": float(recall[index]),
                 "f1": float(f1[index]),
                 "support": int(support[index]),
+                "roc_auc": per_class_auc.get(name),
+                "pr_auc": per_class_pr_auc.get(name),
             }
         )
     metrics["per_class"] = per_class

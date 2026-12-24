@@ -59,6 +59,9 @@ def main():
             config["data"]["metadata_csv"],
             config["data"]["split_dir"],
             config["seed"],
+            train_fraction=float(config["split"]["train"]),
+            val_fraction=float(config["split"]["val"]),
+            test_fraction=float(config["split"]["test"]),
         )
     print(f"Cached or verified {cache_images(config, args.limit)} images")
 

@@ -40,11 +40,10 @@ def reliability_diagram(targets, probabilities, class_names, output_path, title=
     confidences = probabilities[np.arange(len(probabilities)), predictions]
     correct = predictions == targets
     bins = np.linspace(0.0, 1.0, 11)
-    bin_centers = (bins[:-1] + bins[1:]) / 2
-    accuracies = np.zeros(9)
-    average_confidences = np.zeros(9)
+    accuracies = np.zeros(10)
+    average_confidences = np.zeros(10)
     ece = 0.0
-    for index in range(9):
+    for index in range(10):
         mask = (confidences > bins[index]) & (confidences <= bins[index + 1])
         if mask.any():
             accuracies[index] = correct[mask].mean()
