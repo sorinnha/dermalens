@@ -1,0 +1,8 @@
+{
+  "architecture": "custom_cnn",
+  "class_names": ["akiec", "bcc", "bkl", "df", "mel", "nv", "vasc"],
+  "image_size": 224,
+  "temperature": 1.0,
+  "threshold": null,
+  "is_trained": false
+}
