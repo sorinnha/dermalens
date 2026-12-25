@@ -176,7 +176,7 @@ def result_card(prediction: Prediction) -> None:
 
 def predict_tab(models: dict, selected: str | None) -> None:
     if not models:
-        st.info("**Model not trained yet.** Train the models first (see STEPS.md). The app then "
+        st.info("**Model not trained yet.** Train the models first (see README.md). The app then "
                 "finds `models/best_model.pt` and `models/model_config.json` automatically.")
         return
     left, right = st.columns([1, 1.5], gap="large")

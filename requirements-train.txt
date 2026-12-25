@@ -1,6 +1,6 @@
 # Everything: data preparation, training, evaluation, tests and the app.
 # Python 3.11 to 3.13. With an NVIDIA GPU on Windows, install the CUDA build of
-# torch and torchvision first (see STEPS.md), otherwise pip installs the CPU build.
+# torch and torchvision first (see README.md), otherwise pip installs the CPU build.
 torch==2.9.1
 torchvision==0.24.1
 timm==1.0.24
