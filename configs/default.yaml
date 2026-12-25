@@ -1,62 +1,71 @@
+# One config for every model. Only the architecture changes between runs,
+# which is what makes the comparison fair.
 seed: 42
+
+classes: [akiec, bcc, bkl, df, mel, nv, vasc]
+models: [custom_cnn, resnet50, efficientnet_b0, densenet121, mobilenetv2_100]
+
 data:
-  metadata_csv: "data/HAM10000_metadata.csv"
-  image_dirs:
-    - "data/HAM10000_images_part_1"
-    - "data/HAM10000_images_part_2"
-  cache_dir: "data/images_256"
-  split_dir: "data/splits"
-  image_size: 224
-  cache_size: 256
-class_names:
-  - akiec
-  - bcc
-  - bkl
-  - df
-  - mel
-  - nv
-  - vasc
-split:
-  train: 0.70
-  val: 0.15
-  test: 0.15
-  group_column: lesion_id
-augmentation:
-  horizontal_flip: 0.5
-  vertical_flip: 0.5
-  rotation_degrees: 20
+  raw_dir: data/raw
+  cache_dir: data/cache
+  split_dir: data/splits
+  cache_size: 256          # images are resized once to 256x256 and cached
+  image_size: 224          # network input
+  train_fraction: 0.70
+  val_fraction: 0.15       # the rest (0.15) is the test split
+
+augmentation:              # training split only
+  hflip: 0.5
+  vflip: 0.5
+  rotation_degrees: 30
   crop_scale: [0.7, 1.0]
-  color_jitter:
-    brightness: 0.10
-    contrast: 0.10
-    saturation: 0.05
-    hue: 0.02
+  crop_ratio: [0.9, 1.1]
+  brightness: 0.15
+  contrast: 0.15
+  saturation: 0.10
+  hue: 0.02
+
 training:
-  epochs: 30
-  head_epochs: 3
+  epochs: 30               # upper limit, early stopping usually ends sooner
+  epochs_cpu: 8            # used instead of `epochs` when there is no GPU
   batch_size: 32
-  num_workers: 4
-  mixed_precision: true
-  optimizer: adamw
-  learning_rate: 0.0003
-  backbone_learning_rate: 0.00003
-  weight_decay: 0.0001
+  num_workers: auto        # auto = up to 4, depending on CPU cores
+  amp: true                # mixed precision, CUDA only
+  lr: 0.001                # learning rate for newly initialised layers
+  backbone_lr_factor: 0.1  # pretrained layers use lr * this
+  weight_decay: 0.01
+  head_epochs: 3           # stage A: frozen backbone, train the head only
   warmup_epochs: 2
-  label_smoothing: 0.05
-  loss: weighted_ce
-  weighted_sampler: false
-  early_stopping_metric: val_macro_f1
-  early_stopping_patience: 8
-  resolution: [224, 224]
-  smoke_test_fraction: 0.05
-  smoke_test_epochs: 1
+  min_lr_factor: 0.01      # cosine schedule ends at lr * this
+  head_dropout: 0.2
+  label_smoothing: 0.05    # used by weighted_ce and sampler, not by focal
+  imbalance: weighted_ce   # weighted_ce | focal | sampler
+  class_weight_power: 1.0  # 1.0 = inverse frequency, 0.5 = softer, 0 = off
+  focal_gamma: 2.0
+  grad_clip: 1.0
+  patience: 8              # early stopping on validation macro-F1
+
+selection:                 # best model, chosen on VALIDATION metrics only
+  # score = (1 - w) * macro-F1 + w * melanoma recall. Keep w well below 0.5, otherwise a
+  # model that calls almost everything melanoma could win.
+  melanoma_weight: 0.3
+  tie_margin: 0.01         # within this margin the smaller, faster model wins
+
 evaluation:
   bootstrap_samples: 1000
   confidence_level: 0.95
-  cpu_warmup_runs: 20
-  cpu_inference_runs: 100
-efficiency:
-  max_weight_mb: 100
-temperature_scaling:
-  max_iter: 100
-  learning_rate: 0.01
+  ece_bins: 15
+  latency_warmup: 10
+  latency_runs: 100
+  gradcam_per_class: 2     # correct and incorrect examples per class
+  targets:
+    accuracy: 0.85
+    macro_f1: 0.75
+    macro_roc_auc: 0.95
+    melanoma_recall: 0.75
+
+app:
+  confidence_threshold: 0.60  # warn below this calibrated confidence
+  entropy_threshold: 0.50     # warn above this normalised entropy (0 to 1)
+  export_runner_up: true      # also export the 2nd best model for the sidebar
+  fp16_above_mb: 50           # store larger weights as 16-bit floats
