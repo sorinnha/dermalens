@@ -1,10 +1,25 @@
+# Python
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .ipynb_checkpoints/
+.venv*/
+venv/
+
+# Dataset and image cache: large, and the licence does not allow re-publishing them here
+data/raw/*
+!data/raw/.gitkeep
+data/cache/
+
+# Training files that are not needed for the app
+checkpoints/
+logs/
+smoke/
+*.tmp
+
+# Secrets
 .env
-*.pth
-data/HAM10000_images_part_*/
-data/HAM10000_metadata.csv
-data/images_256/
-models/*.pt
-models/*.pth
+kaggle.json
+.streamlit/secrets.toml
+
+# models/best_model.pt is NOT ignored: the deployed app needs it

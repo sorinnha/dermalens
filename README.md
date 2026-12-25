@@ -4,134 +4,117 @@
 
 > Explainable skin lesion classification with deep learning.
 
-DermaLens is a final-year B.E. Computer Engineering project for A.Y. 2026-27 at Dr. D. Y. Patil Institute of Technology, Pimpri, Pune.
+DermaLens sorts dermoscopic images into seven types of skin lesion. It compares a custom CNN with four
+transfer learning models under identical conditions, shows which image areas led to each prediction
+(Grad-CAM), and runs the best model in a web app.
 
-## Team
+> **Not a medical device.** This is an academic screening-support demo. It must not be used to
+> diagnose, or to rule out, any disease. Always ask a dermatologist.
 
-- Aaryan Pawar
-- Mohd Kaif
-- Rohit Soni
-- Swapnil Maske
-- Guide: Prof. Digambar Jadhav
+**New here? Follow [STEPS.md](STEPS.md).** It goes from zero to the deployed app.
 
-## Medical disclaimer
+## Results
 
-DermaLens is academic screening support, **not a medical device**. It does not diagnose disease and must not replace a qualified dermatologist.
+<!-- RESULTS:START -->
+Not trained yet. This table is filled in automatically by `python scripts/run_all_models.py`.
+<!-- RESULTS:END -->
 
-## Project status
+## What the project covers
 
-The Phase 1 and Phase 2 code is implemented. No dataset, pretrained model, or training result is included. The result files and report currently contain placeholders only.
+| Requirement | Where |
+|---|---|
+| Multi-class classification, 7 classes | whole pipeline |
+| No data leakage: split by `lesion_id`, 70/15/15, checked at every start | `src/data.py` |
+| Class imbalance: weighted loss, focal loss or balanced sampler | `src/train.py` |
+| Fair comparison: one config for all models, enforced with a fingerprint | `configs/default.yaml`, `src/pipeline.py` |
+| Custom CNN, ResNet50, EfficientNet-B0, DenseNet121, MobileNetV2 | `src/models.py` |
+| Accuracy, precision, recall, F1, ROC-AUC, PR-AUC, confusion matrix, 95% intervals | `src/evaluate.py` |
+| Size, parameters and CPU time per image | `src/evaluate.py` |
+| Calibrated confidence (temperature scaling, ECE) | `src/calibration.py` |
+| Grad-CAM explanations | `src/gradcam.py` |
+| Up to 3 improvement rounds, test-time augmentation, ensemble | `scripts/improve.py` |
+| Web app | `app/streamlit_app.py` |
 
-## What it implements
+## Quick start
 
-- Stratified lesion-ID group splits: 70% train, 15% validation, 15% test
-- Training-only augmentation and class-weighted cross-entropy
-- Custom CNN, ResNet50, EfficientNet-B0, DenseNet121, and MobileNetV2
-- Validation-based early stopping and model selection
-- Per-class precision, recall, F1, ROC-AUC, PR-AUC, and confusion matrices
-- Bootstrap confidence intervals, temperature scaling, and Grad-CAM
-- CPU latency and model-size measurements
-- Streamlit prediction and performance interface
+Training needs a GPU to be practical. The easiest way is the free GPU in Google Colab:
+[notebooks/train_colab.ipynb](notebooks/train_colab.ipynb).
 
-## Dataset
-
-HAM10000 is the 10,015-image dermoscopic dataset used in this project. It contains seven classes:
-`akiec`, `bcc`, `bkl`, `df`, `mel`, `nv`, and `vasc`.
-
-- Citation: Tschandl P, Rosendahl C, Kittler H. The HAM10000 dataset, 2018.
-- License: Dataset usage must follow the original CC BY-NC 4.0 terms and Kaggle hosting terms.
-
-## Setup
-
-Create a virtual environment and install app dependencies:
+On your own computer:
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-```
+source .venv/bin/activate                          # Windows: .venv\Scripts\activate
+pip install -r requirements-train.txt
 
-For Colab training, use `requirements-train.txt`.
+python scripts/prepare_data.py                     # download, split, cache, EDA plots
+python scripts/run_all_models.py --smoke-test      # quick check
+python scripts/run_all_models.py                   # train, evaluate, export, write reports
+python scripts/improve.py                          # optional, if a target is missed
 
-## Prepare data and splits
-
-Place the Kaggle files under `data/` or run the Colab notebook. Then:
-
-```bash
-python scripts/prepare_data.py
-python scripts/run_all_models.py --smoke-test
-python scripts/make_report.py
-```
-
-For a local NVIDIA GPU or CPU run, install `requirements-train.txt`, place
-`HAM10000_metadata.csv` and both `HAM10000_images_part_*` folders under `data/`,
-then use:
-
-```bash
-python scripts/prepare_data.py --config configs/default.yaml
-python scripts/run_all_models.py --config configs/default.yaml --smoke-test
-python scripts/run_all_models.py --config configs/default.yaml
-python scripts/run_all_models.py --config configs/default.yaml --device cpu --workers 0
-```
-
-`run_all_models.py` auto-selects CUDA, Apple MPS, or CPU unless `--device` is set.
-
-The split script verifies that `lesion_id` sets are disjoint before writing:
-
-```text
-data/splits/train.csv
-data/splits/val.csv
-data/splits/test.csv
-```
-
-The test split must only be used for final reporting.
-
-## Colab training
-
-Open `notebooks/train_colab.ipynb` in Google Colab.
-
-1. Mount Google Drive.
-2. Add the GitHub token and Kaggle credentials as Colab Secrets when needed.
-3. Run setup and download cells.
-4. Run the 1-epoch smoke test before full training.
-5. Run all configured models.
-6. Copy checkpoints and `results/`, `reports/`, and sample images back to this repository.
-
-## Run the app
-
-```bash
 streamlit run app/streamlit_app.py
 ```
 
-Before training, the app intentionally displays: **"Model not trained yet."**
+If training stops, run the same command again. It continues where it stopped.
 
-## Streamlit Cloud
+## How it works
 
-1. Push this repository to GitHub without raw dataset files or credentials.
-2. Add `app/streamlit_app.py` as the main file.
-3. Set the requirements file to `requirements.txt`.
-4. Upload a trained `models/best_model.pt` and `models/model_config.json` through a secure workflow.
-5. Keep the model under 100 MB.
+1. **Split.** HAM10000 has several photos of some lesions. Whole lesions are assigned to train,
+   validation or test, so no lesion is in two splits.
+2. **Training.** All models use the same split, seed, image size, augmentation, optimizer, schedule,
+   loss and epoch budget. Pretrained models train the new head first, then all layers.
+3. **Selection.** The best model is chosen by validation macro-F1 (70%) and melanoma recall (30%). If models are
+   within 0.01 of each other, the smaller and faster one wins.
+4. **Test.** The test set is used only for the final numbers.
+5. **Export.** `models/best_model.pt` and `models/model_config.json` are everything the app needs.
+   Weights above 50 MB are stored as 16-bit floats to stay below GitHub's 100 MB limit.
 
-## Repository layout
+Outputs: `results/` (CSV and JSON), `reports/evaluation_report.md`, `reports/results_for_slides.md` and
+`reports/figures/`.
+
+## Folders
 
 ```text
-configs/       Training configuration
-data/splits/   Saved lesion-ID group splits
-src/           Shared data, model, training, evaluation, and inference code
-scripts/       Data preparation and reporting entry points
-notebooks/     Colab training notebook
-models/        Trained artifact destination
-results/       Metrics and experiment logs
-reports/       Evaluation reports
-app/           Streamlit app and samples
-.streamlit/    Streamlit theme/configuration
+configs/     default.yaml (all settings), improvement.yaml (improvement rounds)
+data/        raw/ and cache/ (not in git), splits/ (saved train, val and test lists)
+src/         data, models, train, evaluate, calibration, gradcam, infer, plots, report, pipeline
+scripts/     prepare_data.py, run_all_models.py, improve.py, make_report.py
+notebooks/   train_colab.ipynb
+models/      exported model for the app
+results/     metrics
+reports/     reports and figures
+app/         streamlit_app.py and samples/
+tests/       checks for splits, metrics, calibration, Grad-CAM and preprocessing
 ```
+
+## Deployment on Streamlit Community Cloud
+
+1. Train the models and push `models/`, `results/`, `reports/`, `data/splits/` and `app/samples/`.
+2. Open [share.streamlit.io](https://share.streamlit.io), sign in with GitHub and click **Create app**.
+3. Choose this repository and the branch `main`. Main file path: `app/streamlit_app.py`.
+4. Under **Advanced settings** choose Python 3.12, then click **Deploy**.
+
+The app uses `requirements.txt`, which installs the small CPU version of PyTorch. OpenCV is not used at
+all, so the usual `libGL.so.1` error on Streamlit Cloud cannot happen.
 
 ## Limitations
 
-- Training is not included and no results are claimed.
-- The dataset is highly imbalanced, especially for `df` and `vasc`.
-- Training-domain performance may not generalize to clinical practice.
-- Confidence scores support, but do not prove, diagnosis.
-- Dermoscopic and non-dermoscopic image domains should not be treated as interchangeable.
+- HAM10000 is very imbalanced: about 67% moles, about 1% each for df and vasc.
+- The images come from Austria and Australia, mostly from light-skinned patients.
+- There is one dataset only, without external or clinical validation.
+- The model always answers with one of seven classes. It cannot detect photos that do not show a skin
+  lesion or were not taken with a dermatoscope.
+
+## Dataset
+
+Tschandl, P., Rosendahl, C. & Kittler, H. *The HAM10000 dataset, a large collection of multi-source
+dermatoscopic images of common pigmented skin lesions.* Scientific Data 5, 180161 (2018).
+[doi.org/10.1038/sdata.2018.161](https://doi.org/10.1038/sdata.2018.161)
+
+Licence: CC BY-NC 4.0, non-commercial use only. The dataset is not part of this repository. Seven sample
+images from it are used in the app.
+
+## Team
+
+Aaryan Pawar, Mohd Kaif, Rohit Soni, Swapnil Maske. Guide: Prof. Digambar Jadhav.
+B.E. Computer Engineering, Dr. D. Y. Patil Institute of Technology, Pimpri, Pune. A.Y. 2026-27.

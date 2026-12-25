@@ -1,0 +1,23 @@
+# Improvement rounds for scripts/improve.py. At most 3 are used.
+# Each round changes one or two settings of the best model. A round is kept only
+# if the VALIDATION score improves, and the next round starts from what was kept.
+#
+# Other values you can try:
+#   training.imbalance: focal          focal loss instead of weighted cross-entropy
+#   training.imbalance: sampler        balanced batches instead of class weights
+#   augmentation.crop_scale: [0.85, 1.0]   weaker augmentation
+# A higher image size is not a round here: it would have to be applied to ALL
+# models to stay fair. Change data.image_size in default.yaml (and cache_size,
+# then run prepare_data.py again) and train everything with --restart.
+rounds:
+  - change: "Faster and longer fine-tuning (backbone LR factor 0.1 to 0.3, up to 45 epochs)"
+    set:
+      training.backbone_lr_factor: 0.3
+      training.epochs: 45
+  - change: "Stronger augmentation (crop scale from 0.5, any rotation angle)"
+    set:
+      augmentation.crop_scale: [0.5, 1.0]
+      augmentation.rotation_degrees: 180
+  - change: "Softer class weights (square root of inverse frequency)"
+    set:
+      training.class_weight_power: 0.5
