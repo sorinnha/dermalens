@@ -25,7 +25,7 @@ from src.pipeline import (BASELINE, add_common_arguments, build_context, finalis
                           limit_cpu_epochs, print_summary, split_logits, test_metrics,
                           validation_metrics)
 from src.report import write_reports
-from src.train import train_model
+from src.train import train_model, training_fingerprint
 from src.utils import UserError, load_config, load_json, log, run_script, with_overrides
 
 
@@ -42,7 +42,12 @@ def main() -> None:
     info_path = results / "run_info.json"
     if not info_path.exists():
         raise UserError("Run scripts/run_all_models.py first.")
-    ranking = load_json(info_path)["ranking"]
+    info = load_json(info_path)
+    if info["fingerprint"] != training_fingerprint(base_cfg, ctx.data_id, ctx.pretrained):
+        raise UserError("The models were trained with other settings than this command uses, so the "
+                        "rounds could not be compared with them. Use the same options as for "
+                        "run_all_models.py, for example --batch-size 16.")
+    ranking = info["ranking"]
     arch = ranking[0]
     targets = base_cfg["evaluation"]["targets"]
     log_rows: list[dict] = []

@@ -265,6 +265,7 @@ def evaluate_models(ctx: Context) -> dict:
     save_json(out.results / "run_info.json", {
         "smoke_test": ctx.smoke, "leakage_check": ctx.leakage, "splits_hash": ctx.data_id,
         "fingerprint": next(iter(runs.values()))["fingerprint"],
+        "loss_version": min(info.get("loss_version", 1) for info in runs.values()),
         "pretrained": all(i["pretrained"] for n, i in runs.items() if n != "custom_cnn"),
         "class_counts": {name: frame["dx"].value_counts().reindex(cfg["classes"]).to_dict()
                          for name, frame in ctx.frames.items()},

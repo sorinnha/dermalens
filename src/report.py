@@ -139,6 +139,22 @@ def _banner(info: dict) -> str:
     return ""
 
 
+def _loss_note(info: dict) -> str:
+    """The first training run had an error in the loss. Say so in every report."""
+    if info["config"]["training"]["imbalance"] != "weighted_ce":
+        return ""
+    if info.get("loss_version", 1) == 1:
+        return ("\n**Known problem.** These models were trained with the first version of the loss. By "
+                "mistake its class\nweights also acted on the label smoothing, which pushed images of the "
+                "common classes towards the rare\nones. See *Correction after the first training run* in "
+                "`README.md`.\n")
+    return ("\n**Second training run.** In a first run the class weights also acted on the label "
+            "smoothing by mistake, which\npushed images of the common classes towards the rare ones. The "
+            "error was found while reviewing the\nresults of that run, so its test results were already "
+            "known. It was corrected and all models were\ntrained again. The numbers of the first run are "
+            "listed in `README.md`.\n")
+
+
 def evaluation_report(table, best, info, per_class, matrix, notes, has_mistakes, log, extra) -> str:
     cfg, leak = info["config"], info["leakage_check"]
     options, aug, data = cfg["training"], cfg["augmentation"], cfg["data"]
@@ -213,7 +229,7 @@ fingerprints differ (this run: `{info['fingerprint']}`).
 The transfer learning models first train only their new head for {options['head_epochs']} epochs with a
 frozen backbone, then all layers. The custom CNN has no pretrained layers, so all its layers count as
 new from the first epoch. That is part of the difference between the two approaches being compared.
-
+{_loss_note(info)}
 ## 4. Comparison on the test set
 """,
         comparison_table(table, key),

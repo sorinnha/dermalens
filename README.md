@@ -166,7 +166,7 @@ Everybody in the room can open the link on a phone. The table and the key points
 | Problem | Solution |
 |---|---|
 | Colab: "No GPU" or "GPU not available" | Choose the T4 GPU (step 2). If the free quota is used up, wait some hours and continue. Nothing is lost. |
-| `CUDA out of memory` | Add `--batch-size 16 --restart` to the training command. All models must then be trained with 16. |
+| `CUDA out of memory` | Add `--batch-size 16 --restart` to the training command. All models must then be trained with 16, and `improve.py` needs `--batch-size 16` too. |
 | "trained with different settings" | A setting was changed between runs. Undo it, or train again with `--restart`. |
 | ImageNet weights cannot be downloaded | Run the same cell again. |
 | Upload cell: "GitHub refused the upload" | The token needs *Contents: Read and write* for this repository, and `REPO` must be your repository. |
@@ -195,9 +195,11 @@ The app opens at `http://localhost:8501`. After the installation it works withou
 ## Train on your computer instead of Colab
 
 This only makes sense with an NVIDIA GPU. On a CPU the script cuts the training to 8 epochs, and it still
-takes many hours. Use a separate environment:
+takes many hours. Use `git clone`, not the ZIP download, otherwise you cannot upload the results later.
 
 ```bash
+git clone https://github.com/sorinnha/dermalens.git        # your own fork: your-name/dermalens
+cd dermalens
 python -m venv .venv-train
 .venv-train\Scripts\activate       # Windows, or: source .venv-train/bin/activate
 # Windows with an NVIDIA GPU: run this line first
@@ -211,8 +213,19 @@ python scripts/improve.py                          # optional, if a target is mi
 python scripts/make_report.py                      # after writing reports/gradcam_notes.md
 ```
 
-If training stops, run the same command again. It continues where it stopped. All settings are in
-`configs/default.yaml`. For a quick change use `--set`, for example
+**GPU with 4 GB of memory:** add `--batch-size 16` to every `run_all_models.py` and `improve.py` command,
+including the smoke test. As a guide, the five models took about 8 hours on a GTX 1650 and the improvement
+rounds another 5.5 hours.
+
+If training stops, run the same command again. It continues where it stopped. Afterwards upload the results:
+
+```bash
+git add models results reports data/splits app/samples README.md
+git commit -m "Add trained model and results"
+git push
+```
+
+All settings are in `configs/default.yaml`. For a quick change use `--set`, for example
 `python scripts/run_all_models.py --set training.imbalance=focal --restart`.
 
 Other useful commands:
@@ -263,6 +276,26 @@ data/raw/HAM10000_images_part_2/ISIC_....jpg
 
 The app installs `requirements.txt` with the small CPU version of PyTorch. It does not use OpenCV, so the
 usual `libGL.so.1` error on Streamlit Cloud cannot happen.
+
+### Correction after the first training run
+
+The first full training run had an error in the loss function. The class weights are meant to make images of
+rare classes count more. By mistake they also acted on the label smoothing, so an image of a mole (nv) was
+trained towards only 47% nv, but 21% df and 17% vasc. The error was found while reviewing the results of that
+run. It is corrected in `src/train.py` (`SmoothedCrossEntropy`), and `tests/test_core.py` checks it. Models
+trained before the correction must be trained again.
+
+For transparency, these are the test results of the first run:
+
+| Model | Accuracy | Macro-F1 | ROC-AUC | Melanoma recall |
+|---|---:|---:|---:|---:|
+| EfficientNet-B0 | 0.815 | 0.676 | 0.920 | 0.711 |
+| DenseNet121 | 0.811 | 0.668 | 0.872 | 0.711 |
+| MobileNetV2 | 0.778 | 0.631 | 0.923 | 0.705 |
+| ResNet50 | 0.757 | 0.611 | 0.920 | 0.759 |
+| Custom CNN | 0.537 | 0.369 | 0.787 | 0.729 |
+| DenseNet121 (tuned) | 0.813 | 0.673 | 0.930 | 0.705 |
+| Ensemble of top 2 | 0.822 | 0.709 | 0.934 | 0.735 |
 
 ## Folders
 

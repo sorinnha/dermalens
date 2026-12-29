@@ -23,7 +23,8 @@ from src.gradcam import gradcam
 from src.infer import ImageError, Predictor, export_model, read_image
 from src.models import (DISPLAY_NAMES, build_model, gradcam_layer, head_of,
                         set_backbone_trainable)
-from src.train import FocalLoss, class_weights, lr_factor, make_loss, make_optimizer
+from src.train import (FocalLoss, SmoothedCrossEntropy, class_weights, lr_factor, make_loss,
+                       make_optimizer)
 from src.utils import load_config, with_overrides
 
 CFG = load_config()
@@ -72,6 +73,27 @@ def test_class_weights():
     assert weights[1] / weights[0] == pytest.approx(9)
     assert weights[labels].mean().item() == pytest.approx(1)
     assert torch.allclose(class_weights(labels, 2, power=0), torch.ones(2))
+
+
+def test_class_weights_do_not_change_the_smoothed_target():
+    """The best answer for an image must not depend on how rare the other classes are."""
+    weights = class_weights(np.repeat(np.arange(7), [228, 359, 769, 79, 779, 4693, 99]), 7)
+    loss = SmoothedCrossEntropy(weights, 0.05)
+    for label in range(7):
+        target = torch.full((1, 7), 0.05 / 7)
+        target[0, label] += 0.95
+        logits = target.log().requires_grad_()
+        loss(logits, torch.tensor([label])).backward()
+        assert logits.grad.abs().max() < 1e-6  # the smoothed target is the minimum
+
+
+def test_smoothed_cross_entropy_matches_pytorch_where_both_agree():
+    logits, labels = torch.randn(64, 7), torch.randint(7, (64,))
+    weights = torch.rand(7) + 0.1
+    assert torch.allclose(SmoothedCrossEntropy(weights, 0.0)(logits, labels),
+                          torch.nn.functional.cross_entropy(logits, labels, weight=weights))
+    assert torch.allclose(SmoothedCrossEntropy(torch.ones(7), 0.05)(logits, labels),
+                          torch.nn.functional.cross_entropy(logits, labels, label_smoothing=0.05))
 
 
 def test_focal_loss_with_gamma_zero_is_cross_entropy():

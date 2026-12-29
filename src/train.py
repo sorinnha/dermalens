@@ -26,6 +26,13 @@ from src.utils import (UserError, fingerprint, load_json, log, save_json, save_t
 
 
 # ---------------------------------------------------------------- loss
+# Part of the settings fingerprint, so models trained with different versions are never mixed.
+# 1: nn.CrossEntropyLoss(weight, label_smoothing). It also multiplies the smoothing part by the
+#    class weights, which pushed every nv image to 21% df and 17% vasc.
+# 2: SmoothedCrossEntropy below.
+LOSS_VERSION = 2
+
+
 def class_weights(labels: np.ndarray, num_classes: int, power: float = 1.0) -> torch.Tensor:
     """(n / (k * count)) ** power, scaled so the average training image has weight 1."""
     counts = np.bincount(labels, minlength=num_classes)
@@ -34,6 +41,24 @@ def class_weights(labels: np.ndarray, num_classes: int, power: float = 1.0) -> t
     weights = (len(labels) / (num_classes * counts)) ** power
     weights /= weights[labels].mean()
     return torch.tensor(weights, dtype=torch.float32)
+
+
+class SmoothedCrossEntropy(nn.Module):
+    """Cross-entropy with label smoothing, where the class weight only sets how much an image counts.
+
+    The smoothed target is the same for every class: 1 - s for the true class plus s / k for each
+    of the k classes. Without smoothing this equals nn.CrossEntropyLoss(weight).
+    """
+
+    def __init__(self, weight: torch.Tensor, smoothing: float) -> None:
+        super().__init__()
+        self.register_buffer("weight", weight)
+        self.smoothing = smoothing
+
+    def forward(self, logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        losses = F.cross_entropy(logits, labels, label_smoothing=self.smoothing, reduction="none")
+        weight = self.weight[labels]
+        return (weight * losses).sum() / weight.sum()
 
 
 class FocalLoss(nn.Module):
@@ -55,7 +80,7 @@ def make_loss(cfg: dict, train_labels: np.ndarray) -> nn.Module:
     kind = options["imbalance"]
     weights = class_weights(train_labels, len(cfg["classes"]), options["class_weight_power"])
     if kind == "weighted_ce":
-        return nn.CrossEntropyLoss(weight=weights, label_smoothing=options["label_smoothing"])
+        return SmoothedCrossEntropy(weights, options["label_smoothing"])
     if kind == "focal":
         return FocalLoss(weights, options["focal_gamma"])
     if kind == "sampler":  # batches are already balanced, extra weights would double count
@@ -165,7 +190,8 @@ def training_fingerprint(cfg: dict, data_id: str, pretrained: bool) -> str:
     ignored = ("num_workers", "amp", "epochs_cpu")
     options = {k: v for k, v in cfg["training"].items() if k not in ignored}
     return fingerprint(cfg["seed"], cfg["classes"], cfg["data"]["cache_size"],
-                       cfg["data"]["image_size"], cfg["augmentation"], options, data_id, pretrained)
+                       cfg["data"]["image_size"], cfg["augmentation"], options, data_id, pretrained,
+                       LOSS_VERSION)
 
 
 def copy_run(source: Path, target: Path) -> None:
@@ -204,9 +230,9 @@ def train_model(name: str, cfg: dict, frames: dict[str, pd.DataFrame], cache_dir
         info = load_json(info_path)
         if info["fingerprint"] != identity:
             raise UserError(
-                f"{run_dir} was trained with different settings. Use --restart to train it "
-                "again, or undo the change in the config. Mixing settings would make the "
-                "comparison unfair.")
+                f"{run_dir} was trained with different settings or an older version of the code. "
+                "Use --restart to train it again, or undo the change in the config. Mixing "
+                "settings would make the comparison unfair.")
         if info["finished"]:
             log.info("%s: already trained, skipping", name)
             return info
@@ -242,7 +268,7 @@ def train_model(name: str, cfg: dict, frames: dict[str, pd.DataFrame], cache_dir
             "val_macro_f1": best["val_macro_f1"],
             "training_minutes": sum(row["seconds"] for row in history) / 60,
             "device": torch.cuda.get_device_name() if device.type == "cuda" else device.type,
-            "torch": torch.__version__,
+            "torch": torch.__version__, "loss_version": LOSS_VERSION,
             "config": {key: cfg[key] for key in ("seed", "data", "augmentation", "training")},
         }
         save_json(info_path, info)
